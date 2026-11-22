@@ -17,6 +17,9 @@ Commands:
   done <clean|hinted|failed> [--note "..."]
   abandon                       drop the current attempt without logging
   stats                         per-pattern weakness report
+  xp                            level, XP bar, recent XP gains
+
+XP is recomputed from log.jsonl every run, so it can't drift or be lost.
 """
 
 from __future__ import annotations
@@ -24,6 +27,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import random
 import sys
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
@@ -40,6 +44,7 @@ ROOT = Path(__file__).resolve().parent
 LOG = ROOT / "log.jsonl"
 SESSION = ROOT / ".session.json"
 PROBLEMS_JSON = ROOT / "problems.json"
+DIFFICULTY_JSON = ROOT / "difficulty.json"
 PROBLEMS_DIR = ROOT / "problems"
 
 # ---------------------------------------------------------------- FSRS-4.5
@@ -105,12 +110,25 @@ class Card:
 
 
 # ---------------------------------------------------------------- data
+def load_difficulty() -> dict[str, str]:
+    if DIFFICULTY_JSON.exists():
+        return json.loads(DIFFICULTY_JSON.read_text(encoding="utf-8"))
+    return {}
+
+
+def difficulty_of(slug: str) -> str:
+    """Easy / Medium / Hard. Problems missing from difficulty.json count as Medium."""
+    return load_difficulty().get(slug, "Medium")
+
+
 def load_problems() -> list[dict]:
     data = json.loads(PROBLEMS_JSON.read_text(encoding="utf-8"))
+    diff = load_difficulty()
     out = []
     for pattern, slugs in data.items():
         for slug in slugs:
-            out.append({"slug": slug, "pattern": pattern})
+            out.append({"slug": slug, "pattern": pattern,
+                        "difficulty": diff.get(slug, "Medium")})
     return out
 
 
@@ -145,13 +163,123 @@ def build_cards(log: list[dict]) -> dict[str, Card]:
 
 
 def streak(log: list[dict], today: date) -> int:
-    days = {date.fromisoformat(r["date"]) for r in log}
-    cur = today if today in days else today - timedelta(days=1)
-    n = 0
-    while cur in days:
-        n += 1
+    """Consecutive active days. Today not done yet doesn't break it, and one
+    missed day per ISO week is forgiven automatically (streak freeze)."""
+    days = {date.fromisoformat(r["date"]) for r in log if date.fromisoformat(r["date"]) <= today}
+    if not days:
+        return 0
+    frozen_weeks: set[tuple[int, int]] = set()
+    cur, n = today, 0
+    while cur >= min(days):
+        if cur in days:
+            n += 1
+        elif cur == today:
+            pass
+        else:
+            week = cur.isocalendar()[:2]
+            prev = cur - timedelta(days=1)
+            if week not in frozen_weeks and prev in days:
+                frozen_weeks.add(week)
+            else:
+                break
         cur -= timedelta(days=1)
     return n
+
+
+# ---------------------------------------------------------------- XP
+# Base XP for a clean solve by difficulty; hinted earns half, failed a flat amount.
+XP_DIFFICULTY = {"Easy": 30, "Medium": 60, "Hard": 120}
+XP_HINTED_FRACTION = 0.5
+XP_FAILED = 10              # failing still pays: showing up counts
+XP_NEW_PROBLEM = 20         # first time seeing a problem
+XP_SPEED = 15               # clean in <= half the time limit
+XP_FIRST_OF_DAY = 15        # first attempt of the day
+XP_STREAK_PER_DAY = 2       # +2 per streak day, capped
+XP_STREAK_CAP = 20
+XP_PATTERN_DONE = 150       # every problem in a pattern solved at least once
+XP_STREAK_WEEK = 75         # every 7th streak day
+CRIT_CHANCE = 0.2           # 1 in 5 successful attempts doubles base XP
+LEVEL_BASE = 100            # XP needed for level 1 -> 2
+LEVEL_EXP = 1.5             # each level needs LEVEL_BASE * level^1.5
+
+
+def xp_to_next(level: int) -> int:
+    return round(LEVEL_BASE * level ** LEVEL_EXP)
+
+
+def level_for(total: int) -> tuple[int, int, int]:
+    """(level, xp into current level, xp needed for next level)"""
+    level = 1
+    while total >= xp_to_next(level):
+        total -= xp_to_next(level)
+        level += 1
+    return level, total, xp_to_next(level)
+
+
+RANKS = [(1, "Novice"), (3, "Apprentice"), (5, "Journeyman"), (8, "Adept"),
+         (11, "Expert"), (14, "Master"), (18, "Grandmaster")]
+
+
+def rank(level: int) -> str:
+    return [name for lv, name in RANKS if level >= lv][-1]
+
+
+def bar(cur: int, need: int, width: int = 20) -> str:
+    filled = int(width * cur / need)
+    return "[" + "#" * filled + "-" * (width - filled) + "]"
+
+
+def compute_xp(log: list[dict], problems: list[dict]) -> list[dict]:
+    """Replay the log in order; return one dict per row with its XP breakdown."""
+    by_pattern: dict[str, set[str]] = {}
+    for p in problems:
+        by_pattern.setdefault(p["pattern"], set()).add(p["slug"])
+    solved: set[str] = set()
+    done_patterns: set[str] = set()
+    seen_days: set[str] = set()
+    streak_awarded: set[int] = set()
+    out = []
+    for i, r in enumerate(log):
+        parts: list[tuple[str, int]] = []
+        diff = r.get("difficulty") or difficulty_of(r["slug"])
+        if r["verdict"] == "failed":
+            base = XP_FAILED
+        elif r["verdict"] == "hinted":
+            base = round(XP_DIFFICULTY[diff] * XP_HINTED_FRACTION)
+        else:
+            base = XP_DIFFICULTY[diff]
+        crit = (r["verdict"] != "failed"
+                and random.Random(f"{r['date']}|{r['slug']}|{i}").random() < CRIT_CHANCE)
+        parts.append((f"{r['verdict']} {diff}", base))
+        if crit:
+            parts.append(("CRIT x2", base))
+        if r.get("first"):
+            parts.append(("new problem", XP_NEW_PROBLEM))
+        if r["verdict"] == "clean" and r["minutes"] <= TIME_LIMIT_MIN * EASY_FRACTION:
+            parts.append(("speed", XP_SPEED))
+        if r["date"] not in seen_days:
+            seen_days.add(r["date"])
+            parts.append(("first of day", XP_FIRST_OF_DAY))
+            s_now = streak(log[: i + 1], date.fromisoformat(r["date"]))
+            if s_now > 1:
+                parts.append((f"{s_now}-day streak", min(s_now * XP_STREAK_PER_DAY, XP_STREAK_CAP)))
+            if s_now % 7 == 0 and s_now not in streak_awarded:
+                streak_awarded.add(s_now)
+                parts.append((f"{s_now}-day streak milestone", XP_STREAK_WEEK))
+        if r["verdict"] != "failed":
+            solved.add(r["slug"])
+            pat = r["pattern"]
+            if (pat in by_pattern and pat not in done_patterns
+                    and by_pattern[pat] <= solved):
+                done_patterns.add(pat)
+                parts.append((f"{pat} complete", XP_PATTERN_DONE))
+        out.append({"row": r, "parts": parts, "xp": sum(x for _, x in parts), "crit": crit})
+    return out
+
+
+def xp_line(total: int) -> str:
+    lv, cur, need = level_for(total)
+    return f"Level {lv} {rank(lv)}  {bar(cur, need)} {cur}/{need} XP  (total {total})"
 
 
 def load_session() -> dict | None:
@@ -184,6 +312,7 @@ def cmd_today(_: argparse.Namespace) -> None:
     s = streak(log, today)
     print(f"Streak: {s} day{'s' if s != 1 else ''}"
           f"{'  (do one today to keep it)' if s and today.isoformat() not in {r['date'] for r in log} else ''}")
+    print(xp_line(sum(e["xp"] for e in compute_xp(log, problems))))
     print(f"Solved total: {len(cards)} / {len(problems)}   Due later: {len(due) - len(reviews)} hidden")
 
     sess = load_session()
@@ -195,10 +324,10 @@ def cmd_today(_: argparse.Namespace) -> None:
     i = 0
     for c in reviews:
         i += 1
-        print(f"  {i}. [review] {c.slug}  ({pattern_of(c.slug, problems)})  {url(c.slug)}")
+        print(f"  {i}. [review] {c.slug}  ({difficulty_of(c.slug)}, {pattern_of(c.slug, problems)})  {url(c.slug)}")
     for p in new:
         i += 1
-        print(f"  {i}. [new]    {p['slug']}  ({p['pattern']})  {url(p['slug'])}")
+        print(f"  {i}. [new]    {p['slug']}  ({p['difficulty']}, {p['pattern']})  {url(p['slug'])}")
     if i == 0:
         print("  Nothing due. Day complete.")
 
@@ -218,7 +347,7 @@ def cmd_start(a: argparse.Namespace) -> None:
         path = folder / f"{today}_{n}.py"
         n += 1
     path.write_text(
-        f'"""{slug}\n{url(slug)}\nPattern: {pattern_of(slug, problems)}\n'
+        f'"""{slug}\n{url(slug)}\nPattern: {pattern_of(slug, problems)}   Difficulty: {difficulty_of(slug)}\n'
         f'Started: {datetime.now():%Y-%m-%d %H:%M}   Limit: {TIME_LIMIT_MIN} min\n"""\n\n',
         encoding="utf-8")
     SESSION.write_text(json.dumps({
@@ -265,6 +394,7 @@ def cmd_done(a: argparse.Namespace) -> None:
         "date": date.today().isoformat(),
         "slug": sess["slug"],
         "pattern": pattern_of(sess["slug"], load_problems()),
+        "difficulty": difficulty_of(sess["slug"]),
         "verdict": verdict,
         "grade": grade,
         "minutes": round(minutes, 1),
@@ -279,10 +409,20 @@ def cmd_done(a: argparse.Namespace) -> None:
 
     log = load_log()
     card = build_cards(log)[sess["slug"]]
+    gains = compute_xp(log, load_problems())
+    before = sum(e["xp"] for e in gains[:-1])
+    last = gains[-1]
+    after = before + last["xp"]
     names = {AGAIN: "Again", HARD: "Hard", GOOD: "Good", EASY: "Easy"}
-    print(f"Logged {sess['slug']}: {verdict} -> {names[grade]}  "
+    print(f"Logged {sess['slug']}: {verdict} (review rating: {names[grade]})  "
           f"({row['minutes']} min, {row['hints']} hints)")
     print(f"Next review: {card.due.isoformat()} (in {(card.due - date.today()).days} days)")
+    detail = ", ".join(f"{name} +{x}" for name, x in last["parts"])
+    print(f"{'CRITICAL! ' if last['crit'] else ''}+{last['xp']} XP  ({detail})")
+    lv_before, lv_after = level_for(before)[0], level_for(after)[0]
+    if lv_after > lv_before:
+        print(f"*** LEVEL UP: {lv_before} -> {lv_after} ({rank(lv_after)}) ***")
+    print(xp_line(after))
     n = streak(log, date.today())
     print(f"Streak: {n} day{'s' if n != 1 else ''}")
 
@@ -333,6 +473,25 @@ def cmd_stats(_: argparse.Namespace) -> None:
             print(f"  {r['date']} {r['slug']}: {r['note']}")
 
 
+def cmd_xp(_: argparse.Namespace) -> None:
+    log = load_log()
+    gains = compute_xp(log, load_problems())
+    total = sum(e["xp"] for e in gains)
+    print(xp_line(total))
+    lv = level_for(total)[0]
+    nxt = [(l, n) for l, n in RANKS if l > lv]
+    if nxt:
+        print(f"Next rank: {nxt[0][1]} at level {nxt[0][0]}")
+    week = [e for e in gains
+            if (date.today() - date.fromisoformat(e["row"]["date"])).days < 7]
+    print(f"XP last 7 days: {sum(e['xp'] for e in week)}")
+    if gains:
+        print("\nRecent:")
+        for e in gains[-5:]:
+            r = e["row"]
+            print(f"  {r['date']} {r['slug']}: +{e['xp']}{'  CRIT' if e['crit'] else ''}")
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description="LeetCode harness scheduler")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -345,6 +504,7 @@ def main() -> None:
     d.set_defaults(fn=cmd_done)
     sub.add_parser("abandon").set_defaults(fn=cmd_abandon)
     sub.add_parser("stats").set_defaults(fn=cmd_stats)
+    sub.add_parser("xp").set_defaults(fn=cmd_xp)
     a = ap.parse_args()
     a.fn(a)
 

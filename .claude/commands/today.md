@@ -1,7 +1,7 @@
 ---
 description: Show streak and today's queue, then start the first problem
 ---
-1. Run `py -3.15 schedule.py today` and show the output as-is.
+1. Run `py -3.15 schedule.py today` and show the output as-is (streak, level and XP bar, queue).
 2. If an attempt is IN PROGRESS, resume it: show the problem, minutes elapsed, hints used. Stop here.
 3. If the queue is empty, say the day is complete in one line. Stop.
 4. Otherwise run `py -3.15 schedule.py start <first slug in queue>`.

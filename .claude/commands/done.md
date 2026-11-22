@@ -16,7 +16,7 @@ Arguments: $ARGUMENTS
 5. Write a one-line mistake note naming the mistake class (empty for a clean solve).
 6. Run `py -3.15 schedule.py done <verdict> --note "<note>"`.
 7. Reply in this order, short:
-   1. Verdict and the scheduler output (next review date, streak).
+   1. Verdict and the scheduler output as-is (XP breakdown, XP bar, next review date, streak). If it printed LEVEL UP or CRITICAL, lead with that line.
    2. Failing test cases, if any.
    3. Complexity of his solution; one line on whether an interviewer would push for better.
    4. If not optimal or failed: show the optimal solution with a 2-3 line explanation.
