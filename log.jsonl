@@ -1,1 +1,2 @@
 {"date": "2026-11-22", "slug": "contains-duplicate", "pattern": "Arrays & Hashing", "verdict": "clean", "grade": 4, "minutes": 8.0, "hints": 0, "first": true, "file": "problems\\contains-duplicate\\2026-11-22.py", "note": ""}
+{"date": "2026-11-22", "slug": "valid-anagram", "pattern": "Arrays & Hashing", "verdict": "clean", "grade": 4, "minutes": 5.2, "hints": 0, "first": true, "file": "problems\\valid-anagram\\2026-11-22.py", "note": ""}
