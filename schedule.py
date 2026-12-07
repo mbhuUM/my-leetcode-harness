@@ -18,6 +18,10 @@ Commands:
   abandon                       drop the current attempt without logging
   stats                         per-pattern weakness report
   xp                            level, XP bar, recent XP gains
+  design-next                   pick the next system design prompt
+  design-start <slug>           begin a 45-min design session
+  design-done <score 0-100> [--note "..."]
+  design-abandon                drop the design session
 
 XP is recomputed from log.jsonl every run, so it can't drift or be lost.
 """
@@ -45,6 +49,10 @@ LOG = ROOT / "log.jsonl"
 SESSION = ROOT / ".session.json"
 PROBLEMS_JSON = ROOT / "problems.json"
 DIFFICULTY_JSON = ROOT / "difficulty.json"
+DESIGNS_JSON = ROOT / "designs.json"
+DESIGN_LOG = ROOT / "designs.jsonl"
+DESIGN_SESSION = ROOT / ".design_session.json"
+DESIGN_TIME_MIN = 45
 PROBLEMS_DIR = ROOT / "problems"
 
 # ---------------------------------------------------------------- FSRS-4.5
@@ -309,16 +317,21 @@ def cmd_today(_: argparse.Namespace) -> None:
                          if r["date"] == today.isoformat() and r.get("first"))
     new = [p for p in problems if p["slug"] not in cards][:max(NEW_PER_DAY - new_done_today, 0)]
 
-    s = streak(log, today)
+    activity = log + load_design_log()
+    s = streak(activity, today)
     print(f"Streak: {s} day{'s' if s != 1 else ''}"
-          f"{'  (do one today to keep it)' if s and today.isoformat() not in {r['date'] for r in log} else ''}")
-    print(xp_line(sum(e["xp"] for e in compute_xp(log, problems))))
+          f"{'  (do one today to keep it)' if s and today.isoformat() not in {r['date'] for r in activity} else ''}")
+    print(xp_line(total_xp()))
     print(f"Solved total: {len(cards)} / {len(problems)}   Due later: {len(due) - len(reviews)} hidden")
 
     sess = load_session()
     if sess:
         mins = (datetime.now() - datetime.fromisoformat(sess["started"])).total_seconds() / 60
         print(f"\nIN PROGRESS: {sess['slug']}  ({mins:.0f} min elapsed, {sess['hints']} hints)")
+    dsess = load_design_session()
+    if dsess:
+        mins = (datetime.now() - datetime.fromisoformat(dsess["started"])).total_seconds() / 60
+        print(f"\nDESIGN IN PROGRESS: {dsess['slug']}  ({mins:.0f} of {DESIGN_TIME_MIN} min)")
 
     print("\nQueue:")
     i = 0
@@ -410,7 +423,8 @@ def cmd_done(a: argparse.Namespace) -> None:
     log = load_log()
     card = build_cards(log)[sess["slug"]]
     gains = compute_xp(log, load_problems())
-    before = sum(e["xp"] for e in gains[:-1])
+    design_total = sum(e["xp"] for e in compute_design_xp(load_design_log()))
+    before = design_total + sum(e["xp"] for e in gains[:-1])
     last = gains[-1]
     after = before + last["xp"]
     names = {AGAIN: "Again", HARD: "Hard", GOOD: "Good", EASY: "Easy"}
@@ -423,7 +437,7 @@ def cmd_done(a: argparse.Namespace) -> None:
     if lv_after > lv_before:
         print(f"*** LEVEL UP: {lv_before} -> {lv_after} ({rank(lv_after)}) ***")
     print(xp_line(after))
-    n = streak(log, date.today())
+    n = streak(log + load_design_log(), date.today())
     print(f"Streak: {n} day{'s' if n != 1 else ''}")
 
 
@@ -475,7 +489,8 @@ def cmd_stats(_: argparse.Namespace) -> None:
 
 def cmd_xp(_: argparse.Namespace) -> None:
     log = load_log()
-    gains = compute_xp(log, load_problems())
+    gains = compute_xp(log, load_problems()) + compute_design_xp(load_design_log())
+    gains.sort(key=lambda e: e["row"]["date"])
     total = sum(e["xp"] for e in gains)
     print(xp_line(total))
     lv = level_for(total)[0]
@@ -489,7 +504,125 @@ def cmd_xp(_: argparse.Namespace) -> None:
         print("\nRecent:")
         for e in gains[-5:]:
             r = e["row"]
-            print(f"  {r['date']} {r['slug']}: +{e['xp']}{'  CRIT' if e['crit'] else ''}")
+            tag = "design " if r.get("kind") == "design" else ""
+            print(f"  {r['date']} {tag}{r['slug']}: +{e['xp']}{'  CRIT' if e['crit'] else ''}")
+
+
+# ---------------------------------------------------------------- system design
+XP_DESIGN = {"Easy": 100, "Medium": 150, "Hard": 220}  # at a score of 100
+XP_DESIGN_SHOWED_UP = 20    # flat, for finishing a session at any score
+XP_DESIGN_NEW = 30          # first time on this prompt
+
+
+def load_designs() -> dict[str, dict]:
+    return json.loads(DESIGNS_JSON.read_text(encoding="utf-8"))
+
+
+def load_design_log() -> list[dict]:
+    if not DESIGN_LOG.exists():
+        return []
+    return [json.loads(l) for l in DESIGN_LOG.read_text(encoding="utf-8").splitlines() if l.strip()]
+
+
+def load_design_session() -> dict | None:
+    if DESIGN_SESSION.exists():
+        return json.loads(DESIGN_SESSION.read_text(encoding="utf-8"))
+    return None
+
+
+def compute_design_xp(dlog: list[dict]) -> list[dict]:
+    seen: set[str] = set()
+    out = []
+    for i, r in enumerate(dlog):
+        parts: list[tuple[str, int]] = []
+        base = round(XP_DESIGN[r["difficulty"]] * r["score"] / 100)
+        parts.append((f"design {r['difficulty']} score {r['score']}", base))
+        crit = r["score"] >= 50 and random.Random(f"d|{r['date']}|{r['slug']}|{i}").random() < CRIT_CHANCE
+        if crit:
+            parts.append(("CRIT x2", base))
+        parts.append(("session", XP_DESIGN_SHOWED_UP))
+        if r["slug"] not in seen:
+            seen.add(r["slug"])
+            parts.append(("new prompt", XP_DESIGN_NEW))
+        out.append({"row": r, "parts": parts, "xp": sum(x for _, x in parts), "crit": crit})
+    return out
+
+
+def total_xp() -> int:
+    return (sum(e["xp"] for e in compute_xp(load_log(), load_problems()))
+            + sum(e["xp"] for e in compute_design_xp(load_design_log())))
+
+
+def cmd_design_next(_: argparse.Namespace) -> None:
+    designs = load_designs()
+    dlog = load_design_log()
+    best: dict[str, int] = {}
+    last: dict[str, date] = {}
+    for r in dlog:
+        best[r["slug"]] = max(best.get(r["slug"], 0), r["score"])
+        last[r["slug"]] = date.fromisoformat(r["date"])
+    print(f"Design prompts practiced: {len(best)} / {len(designs)}")
+    fresh = [s for s in designs if s not in best]
+    if fresh:
+        slug = fresh[0]
+        why = "new prompt"
+    else:
+        # redo the weakest prompt not practiced in the last 14 days
+        old = [s for s in designs if (date.today() - last[s]).days >= 14] or list(designs)
+        slug = min(old, key=lambda s: (best[s], last[s]))
+        why = f"redo: best score {best[slug]}, last {last[slug].isoformat()}"
+    d = designs[slug]
+    print(f"Next: {slug}  ({d['difficulty']})  {d['title']}  [{why}]")
+
+
+def cmd_design_start(a: argparse.Namespace) -> None:
+    if load_design_session():
+        sys.exit("A design session is already in progress. Run design-done or design-abandon first.")
+    designs = load_designs()
+    if a.slug not in designs:
+        sys.exit(f"Unknown prompt '{a.slug}'. Add it to designs.json first.")
+    DESIGN_SESSION.write_text(json.dumps({
+        "slug": a.slug,
+        "started": datetime.now().isoformat(timespec="seconds"),
+    }), encoding="utf-8")
+    d = designs[a.slug]
+    print(f"Started design: {d['title']} ({d['difficulty']}). Timer: {DESIGN_TIME_MIN} min.")
+
+
+def cmd_design_done(a: argparse.Namespace) -> None:
+    sess = load_design_session()
+    if not sess:
+        sys.exit("No design session in progress.")
+    if not 0 <= a.score <= 100:
+        sys.exit("Score must be 0-100.")
+    d = load_designs()[sess["slug"]]
+    minutes = (datetime.now() - datetime.fromisoformat(sess["started"])).total_seconds() / 60
+    before = total_xp()
+    row = {"date": date.today().isoformat(), "kind": "design", "slug": sess["slug"],
+           "difficulty": d["difficulty"], "score": a.score,
+           "minutes": round(minutes, 1), "note": a.note or ""}
+    with DESIGN_LOG.open("a", encoding="utf-8") as f:
+        f.write(json.dumps(row) + "\n")
+    DESIGN_SESSION.unlink()
+    last = compute_design_xp(load_design_log())[-1]
+    after = before + last["xp"]
+    print(f"Logged design {sess['slug']}: score {a.score}/100  ({row['minutes']} min)")
+    detail = ", ".join(f"{name} +{x}" for name, x in last["parts"])
+    print(f"{'CRITICAL! ' if last['crit'] else ''}+{last['xp']} XP  ({detail})")
+    lv_before, lv_after = level_for(before)[0], level_for(after)[0]
+    if lv_after > lv_before:
+        print(f"*** LEVEL UP: {lv_before} -> {lv_after} ({rank(lv_after)}) ***")
+    print(xp_line(after))
+    n = streak(load_log() + load_design_log(), date.today())
+    print(f"Streak: {n} day{'s' if n != 1 else ''}")
+
+
+def cmd_design_abandon(_: argparse.Namespace) -> None:
+    sess = load_design_session()
+    if not sess:
+        sys.exit("No design session in progress.")
+    DESIGN_SESSION.unlink()
+    print(f"Abandoned design {sess['slug']} (not logged).")
 
 
 def main() -> None:
@@ -505,6 +638,13 @@ def main() -> None:
     sub.add_parser("abandon").set_defaults(fn=cmd_abandon)
     sub.add_parser("stats").set_defaults(fn=cmd_stats)
     sub.add_parser("xp").set_defaults(fn=cmd_xp)
+    sub.add_parser("design-next").set_defaults(fn=cmd_design_next)
+    ds = sub.add_parser("design-start"); ds.add_argument("slug"); ds.set_defaults(fn=cmd_design_start)
+    dd = sub.add_parser("design-done")
+    dd.add_argument("score", type=int)
+    dd.add_argument("--note", default="")
+    dd.set_defaults(fn=cmd_design_done)
+    sub.add_parser("design-abandon").set_defaults(fn=cmd_design_abandon)
     a = ap.parse_args()
     a.fn(a)
 

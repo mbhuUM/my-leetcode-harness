@@ -1,3 +1,5 @@
 .session.json
+.design_session.json
 __pycache__/
 problems/
+designs/

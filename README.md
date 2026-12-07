@@ -12,7 +12,7 @@ A Claude Code tutor that won't give you answers, plus FSRS spaced repetition (th
 3. `/paste` followed by your code saves it into the attempt file.
 4. `/done` grades it and schedules the next review. `/done failed` to give up and see the solution.
 
-Weekly: `/weekly` for a weakness report. AI-round practice: `/sim`.
+Weekly: `/weekly` for a weakness report. AI-round practice: `/sim`. System design mock interview: `/design`.
 
 ## Setup: the `lc` shortcut (PowerShell)
 Add this to your PowerShell profile (`notepad $PROFILE`), replacing the path with wherever you cloned the repo:
@@ -39,7 +39,9 @@ Every `/done` earns XP, recomputed from `log.jsonl` each run (it can't drift or 
 
 Level *n* needs `100 * n^1.5` XP to reach *n+1* (100, 283, 520, ... 3162 at level 10). Ranks: Novice 1, Apprentice 3, Journeyman 5, Adept 8, Expert 11, Master 14, Grandmaster 18.
 
-Streaks forgive one missed day per week automatically. Failing still earns XP: showing up counts.
+System design sessions (`/design`) earn score-scaled XP: Easy / Medium / Hard prompts give 100 / 150 / 220 at a score of 100, plus +20 per session and +30 for a new prompt. Crits apply at a score of 50+.
+
+Streaks count both LeetCode and design days, and forgive one missed day per week automatically. Failing still earns XP: showing up counts.
 
 ## Commands
 | Command | What it does |
@@ -50,14 +52,17 @@ Streaks forgive one missed day per week automatically. Failing still earns XP: s
 | `/done` | Tests, grades, logs, schedules next review |
 | `/weekly` | Weakest patterns and recurring mistakes |
 | `/sim` | AI-assisted round: find planted bugs in AI-written code |
+| `/design` | 45-min mock system design interview, scored 0-100 on 5 dimensions |
 
 ## Files
 - `CLAUDE.md`: tutor rules and hint ladder
 - `.claude/commands/`: the slash commands above
-- `schedule.py`: scheduler (`py -3.15 schedule.py today|start|hint|done|abandon|stats|xp`)
+- `schedule.py`: scheduler (`py -3.15 schedule.py today|start|hint|done|abandon|stats|xp|design-next|design-start|design-done|design-abandon`)
 - `difficulty.json`: Easy / Medium / Hard per problem (missing entries count as Medium)
 - `problems.json`: the NeetCode 150 minus the 7 LeetCode Premium problems (143), in roadmap order. Reorder groups to change focus.
-- `log.jsonl`: attempt history, written only by the script
+- `designs.json`: 24 system design prompts (Easy / Medium / Hard), practiced in order, then weakest-first redos
+- `log.jsonl` / `designs.jsonl`: attempt history, written only by the script
+- `designs/<slug>/<date>.md`: your design session write-ups (gitignored)
 - `problems/<slug>/<date>.py`: your solutions
 
 ## Tuning

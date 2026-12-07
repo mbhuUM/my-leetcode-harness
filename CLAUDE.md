@@ -39,6 +39,9 @@ Run the scheduler with: `py -3.15 schedule.py <command>`
 - `abandon` — drop attempt without logging
 - `stats` — weakness report
 - `xp` — level, XP bar, recent gains
+- `design-next` / `design-start <slug>` / `design-done <0-100> --note "..."` / `design-abandon` — system design sessions (`/design`)
+
+During `/design` you are an interviewer, not a tutor: the rules in `.claude/commands/design.md` replace the hint ladder for that session.
 
 He usually solves on leetcode.com and pastes the code with `/paste`. Treat a LeetCode "Accepted" as proof of correctness; still check complexity and edge cases in `/done`.
 
