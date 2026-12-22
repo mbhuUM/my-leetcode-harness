@@ -8,4 +8,4 @@ description: Weekly weakness report and focus for next week
    2. The 2 weakest patterns (lowest clean rate or most hints) and why.
    3. Recurring mistake classes, with one concrete drill for each.
    4. Next week's focus: which pattern to take new problems from. If he wants to switch, tell him to reorder `problems.json` so that pattern comes first among unsolved ones.
-Keep it under 15 lines.
+Keep it easy to scan: he should see the focus for next week at a glance.

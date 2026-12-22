@@ -13,8 +13,8 @@ Arguments: $ARGUMENTS
    - any test fails -> `failed`
    - passes and hints > 0 -> `hinted`
    - passes, no hints -> `clean`
-5. Write a one-line mistake note naming the mistake class (empty for a clean solve).
-6. Run `py -3.15 schedule.py done <verdict> --note "<note>"`.
+5. Unless the solve was clean, write a one-line mistake note naming the mistake class.
+6. Run `py -3.15 schedule.py done <verdict> --note "<note>"`. For a clean solve, leave out `--note`: PowerShell drops an empty argument and the command fails.
 7. Reply in this order, short:
    1. Verdict and the scheduler output as-is (XP breakdown, XP bar, next review date, streak). If it printed LEVEL UP or CRITICAL, lead with that line.
    2. Failing test cases, if any.

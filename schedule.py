@@ -337,10 +337,10 @@ def cmd_today(_: argparse.Namespace) -> None:
     i = 0
     for c in reviews:
         i += 1
-        print(f"  {i}. [review] {c.slug}  ({difficulty_of(c.slug)}, {pattern_of(c.slug, problems)})  {url(c.slug)}")
+        print(f"  {i}. [review] {c.slug}  ({difficulty_of(c.slug)})  {url(c.slug)}")
     for p in new:
         i += 1
-        print(f"  {i}. [new]    {p['slug']}  ({p['difficulty']}, {p['pattern']})  {url(p['slug'])}")
+        print(f"  {i}. [new]    {p['slug']}  ({p['difficulty']})  {url(p['slug'])}")
     if i == 0:
         print("  Nothing due. Day complete.")
 
@@ -349,7 +349,6 @@ def cmd_start(a: argparse.Namespace) -> None:
     if load_session():
         sys.exit("An attempt is already in progress. Run `done` or `abandon` first.")
     slug = a.slug.strip().lower()
-    problems = load_problems()
     cards = build_cards(load_log())
     folder = PROBLEMS_DIR / slug
     folder.mkdir(parents=True, exist_ok=True)
@@ -360,7 +359,7 @@ def cmd_start(a: argparse.Namespace) -> None:
         path = folder / f"{today}_{n}.py"
         n += 1
     path.write_text(
-        f'"""{slug}\n{url(slug)}\nPattern: {pattern_of(slug, problems)}   Difficulty: {difficulty_of(slug)}\n'
+        f'"""{slug}\n{url(slug)}\nDifficulty: {difficulty_of(slug)}\n'
         f'Started: {datetime.now():%Y-%m-%d %H:%M}   Limit: {TIME_LIMIT_MIN} min\n"""\n\n',
         encoding="utf-8")
     SESSION.write_text(json.dumps({
